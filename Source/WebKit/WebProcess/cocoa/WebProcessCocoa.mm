@@ -428,6 +428,37 @@ static void setVideoDecoderBehaviors(OptionSet<VideoDecoderBehavior> videoDecode
     PAL::softLinkVideoToolboxVTRestrictVideoDecoders(flags, allowedCodecTypeList.span().data(), allowedCodecTypeList.size());
 }
 
+static IMP originalCreateDirectoryAtPath;
+static IMP originalInitWithContentsOfFile;
+static IMP originalWriteToURL;
+static IMP originalWriteToURLWithOptions;
+
+static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withIntermediateDirectories, NSDictionary<NSString *,id> * attributes, NSError **error)
+{
+    NSLog(@"createDirectoryAtPath %@", path);
+    if ([path containsString:@"com.apple.iwork.iWorkQuickLookGenerator"])
+        return TRUE;
+    return wtfCallIMP<BOOL>(originalCreateDirectoryAtPath, self, cmd, path, withIntermediateDirectories, attributes, error);
+}
+
+static BOOL initWithContentsOfFile(id self, SEL cmd, NSString *path)
+{
+    NSLog(@"initWithContentsOfFile %@", path);
+    return wtfCallIMP<BOOL>(originalInitWithContentsOfFile, self, cmd, path);
+}
+
+static BOOL writeToURL(id self, SEL cmd, NSURL *url, BOOL atomically)
+{
+    NSLog(@"writeToURL %@", url);
+    return wtfCallIMP<BOOL>(originalWriteToURL, self, cmd, url, atomically);
+}
+
+static BOOL writeToURLWithOptions(id self, SEL cmd, NSURL *url, NSDataWritingOptions options, NSError **error)
+{
+    NSLog(@"writeToURLWithOptions %@", url);
+    return wtfCallIMP<BOOL>(originalWriteToURLWithOptions, self, cmd, url, options, error);
+}
+
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& parameters)
 {
 #if ENABLE(WEBASSEMBLY_DEBUGGER) && ENABLE(REMOTE_INSPECTOR)
@@ -715,6 +746,21 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 
 #if ENABLE(CLOSE_WEBCONTENT_XPC_CONNECTION_POST_LAUNCH)
     xpc_connection_cancel(protect(parentProcessConnection()->xpcConnection()));
+#endif
+
+#if PLATFORM(IOS)
+    Method methodCreateDirectoryAtPath = class_getInstanceMethod([NSFileManager class], @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:));
+    originalCreateDirectoryAtPath = method_setImplementation(methodCreateDirectoryAtPath, reinterpret_cast<IMP>(createDirectoryAtPath));
+
+    Method methodInitWithContentsOfFile = class_getInstanceMethod([NSData class], @selector(initWithContentsOfFile:));
+    originalInitWithContentsOfFile = method_setImplementation(methodInitWithContentsOfFile, reinterpret_cast<IMP>(initWithContentsOfFile));
+
+    Method methodWriteToURL = class_getInstanceMethod([NSData class], @selector(writeToURL:atomically:));
+    originalWriteToURL = method_setImplementation(methodWriteToURL, reinterpret_cast<IMP>(writeToURL));
+
+    Method method = class_getInstanceMethod([NSData class], @selector(writeToURL:options:error:));
+    originalWriteToURLWithOptions = method_setImplementation(method, reinterpret_cast<IMP>(writeToURLWithOptions));
+
 #endif
 
     if (getenv("WEBKIT_PAUSE_WEB_PROCESS_ON_LAUNCH"))
