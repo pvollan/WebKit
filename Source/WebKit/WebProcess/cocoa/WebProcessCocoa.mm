@@ -220,6 +220,34 @@ SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebKit, HIServices, _AXSetAuditTokenIsAut
 #import <WebKitAdditions/WebProcessCocoaAdditionsBefore.mm>
 #endif
 
+@protocol TSPDataStorage <NSObject>
+- (nullable CGDataProviderRef)newCGDataProvider;
+- (nullable CGImageSourceRef)newCGImageSource;
+@end
+
+@interface TSPStreamDataStorage : NSObject <TSPDataStorage>
+@end
+
+@interface TSPFileDataStorage : TSPStreamDataStorage
+@end
+
+@interface TSPTemporaryDataStorageURL : NSURL
+@end
+
+@interface TSPTemporaryDataStorage : TSPFileDataStorage
+@end
+
+@protocol TSARenderingExporterDelegate
+- (CGContextRef _Nullable)newCGContextForURL:(NSURL *)url;
+@end
+
+@interface TSAPdfRenderingExporterDelegate : NSObject <TSARenderingExporterDelegate>
+@end
+
+SOFT_LINK_PRIVATE_FRAMEWORK(iWorkImport)
+SOFT_LINK_CLASS(iWorkImport, TSPTemporaryDataStorage)
+SOFT_LINK_CLASS(iWorkImport, TSAPdfRenderingExporterDelegate)
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -432,6 +460,16 @@ static IMP originalCreateDirectoryAtPath;
 static IMP originalInitWithContentsOfFile;
 static IMP originalWriteToURL;
 static IMP originalWriteToURLWithOptions;
+static IMP originalCheckResourceIsReachable;
+static IMP originalAttributesOfItemAtPath;
+static IMP originalNewCGImageSource;
+static IMP originalNewCGContextForURL;
+
+static HashMap<String, RetainPtr<NSData>>& temporaryFileData()
+{
+    static NeverDestroyed<HashMap<String, RetainPtr<NSData>>> tempFileData;
+    return tempFileData.get();
+}
 
 static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withIntermediateDirectories, NSDictionary<NSString *,id> * attributes, NSError **error)
 {
@@ -441,10 +479,17 @@ static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withInt
     return wtfCallIMP<BOOL>(originalCreateDirectoryAtPath, self, cmd, path, withIntermediateDirectories, attributes, error);
 }
 
-static BOOL initWithContentsOfFile(id self, SEL cmd, NSString *path)
+static NSData *initWithContentsOfFile(id self, SEL cmd, NSString *path)
 {
     NSLog(@"initWithContentsOfFile %@", path);
-    return wtfCallIMP<BOOL>(originalInitWithContentsOfFile, self, cmd, path);
+    NSData *data = self;
+    String filePath(path);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        RetainPtr cachedData = temporaryFileData().get(filePath);
+        if (cachedData)
+            return [data initWithData:cachedData.get()];
+    }
+    return wtfCallIMP<NSData *>(originalInitWithContentsOfFile, self, cmd, path);
 }
 
 static BOOL writeToURL(id self, SEL cmd, NSURL *url, BOOL atomically)
@@ -456,7 +501,70 @@ static BOOL writeToURL(id self, SEL cmd, NSURL *url, BOOL atomically)
 static BOOL writeToURLWithOptions(id self, SEL cmd, NSURL *url, NSDataWritingOptions options, NSError **error)
 {
     NSLog(@"writeToURLWithOptions %@", url);
+    RetainPtr<NSData> data = self;
+    String filePath = String::fromUTF8([url fileSystemRepresentation]);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        temporaryFileData().set(filePath, data);
+        return TRUE;
+    }
     return wtfCallIMP<BOOL>(originalWriteToURLWithOptions, self, cmd, url, options, error);
+}
+
+static BOOL checkResourceIsReachable(id self, SEL cmd, NSError **error)
+{
+    NSLog(@"checkResourceIsReachable");
+    NSURL *url = self;
+    String filePath = String::fromUTF8([url fileSystemRepresentation]);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        return TRUE;
+    }
+    return wtfCallIMP<BOOL>(originalCheckResourceIsReachable, self, cmd, error);
+}
+
+static NSDictionary *attributesOfItemAtPath(id self, SEL cmd, NSString* path, NSError **error)
+{
+    NSLog(@"attributesOfItemAtPath %@", path);
+    String filePath(path);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        RetainPtr data = temporaryFileData().get(filePath);
+        if (data) {
+            NSNumber *number = [NSNumber numberWithUnsignedLongLong:data.get().length];
+            NSDictionary *dictionary = [NSDictionary dictionaryWithObject:number forKey:NSFileSize];
+            return dictionary;
+        }
+    }
+    return wtfCallIMP<NSDictionary*>(originalAttributesOfItemAtPath, self, cmd, path, error);
+}
+
+static CGImageSourceRef newCGImageSource(id self, SEL cmd)
+{
+    NSLog(@"newCGImageSource");
+    TSPTemporaryDataStorage *storage = self;
+    if (![storage.class isSubclassOfClass:getTSPTemporaryDataStorageClassSingleton()])
+        return wtfCallIMP<CGImageSourceRef>(originalNewCGImageSource, self, cmd);
+    TSPTemporaryDataStorageURL *url = [storage valueForKey:@"temporaryDataStorageURL"];
+    NSLog(@"newCGImageSource %@", url);
+    String filePath = String::fromUTF8([url fileSystemRepresentation]);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        RetainPtr data = temporaryFileData().get(filePath);
+        if (data)
+            return CGImageSourceCreateWithData((__bridge CFDataRef)data.get(), nullptr);
+    }
+    return wtfCallIMP<CGImageSourceRef>(originalNewCGImageSource, self, cmd);
+}
+
+static CGContextRef newCGContextForURL(id self, SEL cmd, NSURL *url)
+{
+    NSLog(@"newCGContextForURL");
+    String filePath = String::fromUTF8([url fileSystemRepresentation]);
+    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+        RetainPtr data = adoptNS([[NSMutableData alloc] initWithLength:0]);
+        temporaryFileData().set(filePath, data);
+        CGDataConsumerRef consumer = CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data.get());
+        CGRect mediaBox = { CGPointZero, { 200, 200 } };
+        return CGPDFContextCreate(consumer, &mediaBox, nullptr);
+    }
+    return wtfCallIMP<CGContextRef>(originalNewCGContextForURL, self, cmd, url);
 }
 
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& parameters)
@@ -749,6 +857,8 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 #endif
 
 #if PLATFORM(IOS)
+    dlopen ("/System/Library/PrivateFrameworks/iWorkImport.framework/iWorkImport", RTLD_NOW);
+    
     Method methodCreateDirectoryAtPath = class_getInstanceMethod([NSFileManager class], @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:));
     originalCreateDirectoryAtPath = method_setImplementation(methodCreateDirectoryAtPath, reinterpret_cast<IMP>(createDirectoryAtPath));
 
@@ -760,6 +870,20 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 
     Method method = class_getInstanceMethod([NSData class], @selector(writeToURL:options:error:));
     originalWriteToURLWithOptions = method_setImplementation(method, reinterpret_cast<IMP>(writeToURLWithOptions));
+
+    Method methodCheckResourceIsReachable = class_getInstanceMethod([NSURL class], @selector(checkResourceIsReachableAndReturnError:));
+    originalCheckResourceIsReachable = method_setImplementation(methodCheckResourceIsReachable, reinterpret_cast<IMP>(checkResourceIsReachable));
+
+    Method methodAttributesOfItemAtPath = class_getInstanceMethod([NSFileManager class], @selector(attributesOfItemAtPath:error:));
+    originalAttributesOfItemAtPath = method_setImplementation(methodAttributesOfItemAtPath, reinterpret_cast<IMP>(attributesOfItemAtPath));
+
+    Method methodNewCGImageSource = class_getInstanceMethod(getTSPTemporaryDataStorageClassSingleton(), @selector(newCGImageSource));
+    originalNewCGImageSource = method_setImplementation(methodNewCGImageSource, reinterpret_cast<IMP>(newCGImageSource));
+
+    Method methodNewCGContextForURL = class_getInstanceMethod(getTSAPdfRenderingExporterDelegateClassSingleton(), @selector(newCGContextForURL:));
+    originalNewCGContextForURL = method_setImplementation(methodNewCGContextForURL, reinterpret_cast<IMP>(newCGContextForURL));
+
+//NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:fileURL.path error:&error];
 
 #endif
 
