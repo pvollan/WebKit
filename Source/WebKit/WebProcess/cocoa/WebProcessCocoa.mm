@@ -483,6 +483,7 @@ static IMP originalWriteToURL;
 static IMP originalWriteToURLWithOptions;
 static IMP originalCheckResourceIsReachable;
 static IMP originalAttributesOfItemAtPath;
+static IMP originalRemoveItemAtPath;
 static IMP originalNewCGImageSource;
 static IMP originalNewCGContextForURL;
 static IMP originalPreparePage;
@@ -493,20 +494,21 @@ static HashMap<String, RetainPtr<NSData>>& temporaryFileData()
     return tempFileData.get();
 }
 
+constexpr ASCIILiteral iWorkPathPrefix = "com.apple.iwork.iWorkQuickLookGenerator"_s;
+
 static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withIntermediateDirectories, NSDictionary<NSString *,id> * attributes, NSError **error)
 {
-    NSLog(@"createDirectoryAtPath %@", path);
-    if ([path containsString:@"com.apple.iwork.iWorkQuickLookGenerator"])
+    String filePath(path);
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix))
         return TRUE;
     return wtfCallIMP<BOOL>(originalCreateDirectoryAtPath, self, cmd, path, withIntermediateDirectories, attributes, error);
 }
 
 static NSData *initWithContentsOfFile(id self, SEL cmd, NSString *path)
 {
-    NSLog(@"initWithContentsOfFile %@", path);
     NSData *data = self;
     String filePath(path);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         RetainPtr cachedData = temporaryFileData().get(filePath);
         if (cachedData)
             return [data initWithData:cachedData.get()];
@@ -522,10 +524,9 @@ static BOOL writeToURL(id self, SEL cmd, NSURL *url, BOOL atomically)
 
 static BOOL writeToURLWithOptions(id self, SEL cmd, NSURL *url, NSDataWritingOptions options, NSError **error)
 {
-    NSLog(@"writeToURLWithOptions %@", url);
     RetainPtr<NSData> data = self;
     String filePath = String::fromUTF8([url fileSystemRepresentation]);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         temporaryFileData().set(filePath, data);
         return TRUE;
     }
@@ -534,10 +535,9 @@ static BOOL writeToURLWithOptions(id self, SEL cmd, NSURL *url, NSDataWritingOpt
 
 static BOOL checkResourceIsReachable(id self, SEL cmd, NSError **error)
 {
-    NSLog(@"checkResourceIsReachable");
     NSURL *url = self;
     String filePath = String::fromUTF8([url fileSystemRepresentation]);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         return TRUE;
     }
     return wtfCallIMP<BOOL>(originalCheckResourceIsReachable, self, cmd, error);
@@ -545,9 +545,8 @@ static BOOL checkResourceIsReachable(id self, SEL cmd, NSError **error)
 
 static NSDictionary *attributesOfItemAtPath(id self, SEL cmd, NSString* path, NSError **error)
 {
-    NSLog(@"attributesOfItemAtPath %@", path);
     String filePath(path);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         RetainPtr data = temporaryFileData().get(filePath);
         if (data) {
             NSNumber *number = [NSNumber numberWithUnsignedLongLong:data.get().length];
@@ -558,16 +557,24 @@ static NSDictionary *attributesOfItemAtPath(id self, SEL cmd, NSString* path, NS
     return wtfCallIMP<NSDictionary*>(originalAttributesOfItemAtPath, self, cmd, path, error);
 }
 
+static BOOL removeItemAtPath(id self, SEL cmd, NSString* path, NSError **error)
+{
+    String filePath(path);
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
+        temporaryFileData().remove(filePath);
+        return TRUE;
+    }
+    return wtfCallIMP<BOOL>(originalRemoveItemAtPath, self, cmd, path, error);
+}
+
 static CGImageSourceRef newCGImageSource(id self, SEL cmd)
 {
-    NSLog(@"newCGImageSource");
     TSPTemporaryDataStorage *storage = self;
     if (![storage.class isSubclassOfClass:getTSPTemporaryDataStorageClassSingleton()])
         return wtfCallIMP<CGImageSourceRef>(originalNewCGImageSource, self, cmd);
     TSPTemporaryDataStorageURL *url = [storage valueForKey:@"temporaryDataStorageURL"];
-    NSLog(@"newCGImageSource %@", url);
     String filePath = String::fromUTF8([url fileSystemRepresentation]);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         RetainPtr data = temporaryFileData().get(filePath);
         if (data)
             return CGImageSourceCreateWithData((__bridge CFDataRef)data.get(), nullptr);
@@ -577,12 +584,11 @@ static CGImageSourceRef newCGImageSource(id self, SEL cmd)
 
 static CGContextRef newCGContextForURL(id self, SEL cmd, NSURL *url)
 {
-    NSLog(@"newCGContextForURL");
     String filePath = String::fromUTF8([url fileSystemRepresentation]);
-    if (filePath.containsIgnoringASCIICase("com.apple.iwork.iWorkQuickLookGenerator"_s)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         RetainPtr data = adoptNS([[NSMutableData alloc] initWithLength:0]);
         temporaryFileData().set(filePath, data);
-        CGDataConsumerRef consumer = CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data.get());
+        auto consumer = adoptCF(CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data.get()));
         CGRect mediaBox = { CGPointZero, { 200, 200 } };
         return CGPDFContextCreate(consumer, &mediaBox, nullptr);
     }
@@ -908,6 +914,9 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 
     Method methodAttributesOfItemAtPath = class_getInstanceMethod([NSFileManager class], @selector(attributesOfItemAtPath:error:));
     originalAttributesOfItemAtPath = method_setImplementation(methodAttributesOfItemAtPath, reinterpret_cast<IMP>(attributesOfItemAtPath));
+
+    Method methodRemoveItemAtPath = class_getInstanceMethod([NSFileManager class], @selector(removeItemAtPath:error:));
+    originalRemoveItemAtPath = method_setImplementation(methodRemoveItemAtPath, reinterpret_cast<IMP>(removeItemAtPath));
 
     Method methodNewCGImageSource = class_getInstanceMethod(getTSPTemporaryDataStorageClassSingleton(), @selector(newCGImageSource));
     originalNewCGImageSource = method_setImplementation(methodNewCGImageSource, reinterpret_cast<IMP>(newCGImageSource));
