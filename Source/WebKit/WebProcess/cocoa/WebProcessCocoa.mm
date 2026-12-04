@@ -496,7 +496,7 @@ static HashMap<String, RetainPtr<NSData>>& temporaryFileData()
 
 constexpr ASCIILiteral iWorkPathPrefix = "com.apple.iwork.iWorkQuickLookGenerator"_s;
 
-static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withIntermediateDirectories, NSDictionary<NSString *,id> * attributes, NSError **error)
+static BOOL createDirectoryAtPath(id self, SEL cmd, NSString *path, BOOL withIntermediateDirectories, NSDictionary<NSString *, id> * attributes, NSError **error)
 {
     String filePath(path);
     if (filePath.containsIgnoringASCIICase(iWorkPathPrefix))
@@ -537,9 +537,8 @@ static BOOL checkResourceIsReachable(id self, SEL cmd, NSError **error)
 {
     NSURL *url = self;
     String filePath = String::fromUTF8([url fileSystemRepresentation]);
-    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
+    if (filePath.containsIgnoringASCIICase(iWorkPathPrefix))
         return TRUE;
-    }
     return wtfCallIMP<BOOL>(originalCheckResourceIsReachable, self, cmd, error);
 }
 
@@ -588,7 +587,7 @@ static CGContextRef newCGContextForURL(id self, SEL cmd, NSURL *url)
     if (filePath.containsIgnoringASCIICase(iWorkPathPrefix)) {
         RetainPtr data = adoptNS([[NSMutableData alloc] initWithLength:0]);
         temporaryFileData().set(filePath, data);
-        auto consumer = adoptCF(CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data.get()));
+        RetainPtr consumer = adoptCF(CGDataConsumerCreateWithCFData((__bridge CFMutableDataRef)data.get()));
         CGRect mediaBox = { CGPointZero, { 200, 200 } };
         return CGPDFContextCreate(consumer, &mediaBox, nullptr);
     }
@@ -895,8 +894,6 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 #endif
 
 #if PLATFORM(IOS)
-    dlopen ("/System/Library/PrivateFrameworks/iWorkImport.framework/iWorkImport", RTLD_NOW);
-    
     Method methodCreateDirectoryAtPath = class_getInstanceMethod([NSFileManager class], @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:));
     originalCreateDirectoryAtPath = method_setImplementation(methodCreateDirectoryAtPath, reinterpret_cast<IMP>(createDirectoryAtPath));
 
@@ -926,7 +923,6 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
 
     Method methodPreparePage = class_getInstanceMethod(getTPRenderingExporterClassSingleton(), @selector(preparePage:));
     originalPreparePage = method_setImplementation(methodPreparePage, reinterpret_cast<IMP>(preparePage));
-
 #endif
 
     if (getenv("WEBKIT_PAUSE_WEB_PROCESS_ON_LAUNCH"))
