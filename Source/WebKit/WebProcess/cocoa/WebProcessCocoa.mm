@@ -244,9 +244,30 @@ SOFT_LINK_FUNCTION_MAY_FAIL_FOR_SOURCE(WebKit, HIServices, _AXSetAuditTokenIsAut
 @interface TSAPdfRenderingExporterDelegate : NSObject <TSARenderingExporterDelegate>
 @end
 
+@protocol TSKExporter <NSObject>
+@end
+
+@protocol TSKRenderingExporter <TSKExporter>
+- (BOOL)preparePage:(NSUInteger)pageNumber;
+@end
+
+@interface TSARenderingExporter : NSObject <TSKRenderingExporter>
+@end
+
+@interface TPRenderingExporter : TSARenderingExporter
+@end
+
+@interface TPRenderingExporterPageEntry : NSObject
+@end
+
+@interface TPRenderingExporter ()
+@property (nonatomic, nullable) NSMutableArray<TPRenderingExporterPageEntry *> *outputPageList;
+@end
+
 SOFT_LINK_PRIVATE_FRAMEWORK(iWorkImport)
 SOFT_LINK_CLASS(iWorkImport, TSPTemporaryDataStorage)
 SOFT_LINK_CLASS(iWorkImport, TSAPdfRenderingExporterDelegate)
+SOFT_LINK_CLASS(iWorkImport, TPRenderingExporter)
 
 namespace WebKit {
 using namespace WebCore;
@@ -464,6 +485,7 @@ static IMP originalCheckResourceIsReachable;
 static IMP originalAttributesOfItemAtPath;
 static IMP originalNewCGImageSource;
 static IMP originalNewCGContextForURL;
+static IMP originalPreparePage;
 
 static HashMap<String, RetainPtr<NSData>>& temporaryFileData()
 {
@@ -565,6 +587,16 @@ static CGContextRef newCGContextForURL(id self, SEL cmd, NSURL *url)
         return CGPDFContextCreate(consumer, &mediaBox, nullptr);
     }
     return wtfCallIMP<CGContextRef>(originalNewCGContextForURL, self, cmd, url);
+}
+
+static BOOL preparePage(id self, SEL cmd, NSUInteger pageNumber)
+{
+    TPRenderingExporter *exporter = self;
+    if (![exporter.class isSubclassOfClass:getTPRenderingExporterClassSingleton()])
+        return wtfCallIMP<BOOL>(originalPreparePage, self, cmd, pageNumber);
+    if (pageNumber > exporter.outputPageList.count)
+        return FALSE;
+    return wtfCallIMP<BOOL>(originalPreparePage, self, cmd, pageNumber);
 }
 
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& parameters)
@@ -883,7 +915,8 @@ void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters& para
     Method methodNewCGContextForURL = class_getInstanceMethod(getTSAPdfRenderingExporterDelegateClassSingleton(), @selector(newCGContextForURL:));
     originalNewCGContextForURL = method_setImplementation(methodNewCGContextForURL, reinterpret_cast<IMP>(newCGContextForURL));
 
-//NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:fileURL.path error:&error];
+    Method methodPreparePage = class_getInstanceMethod(getTPRenderingExporterClassSingleton(), @selector(preparePage:));
+    originalPreparePage = method_setImplementation(methodPreparePage, reinterpret_cast<IMP>(preparePage));
 
 #endif
 
